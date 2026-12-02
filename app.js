@@ -2898,56 +2898,67 @@ function matchShippingRowToSchedule(row, jobs) {
     return { matchType: "none", matchedWo: "", job: null, possibleMatchCount: 0 };
   }
 
-  const candidates = jobs.filter((job) => jobMatchesPart(job, row.normalizedPart));
-  if (!candidates.length) {
+  let chosenJob = null;
+  let chosenWorkOrder = null;
+  let possibleMatchCount = 0;
+  for (const job of jobs) {
+    const workOrder = getOldestEligibleWorkOrder(job, row.normalizedPart);
+    if (!workOrder) continue;
+    possibleMatchCount += 1;
+    if (!chosenWorkOrder || workOrder.number < chosenWorkOrder.number) {
+      chosenJob = job;
+      chosenWorkOrder = workOrder;
+    }
+  }
+  if (!chosenWorkOrder) {
     return { matchType: "none", matchedWo: "", job: null, possibleMatchCount: 0 };
   }
 
-  const chosenJob = candidates.slice().sort((a, b) => scoreShippingJobMatch(a, row) - scoreShippingJobMatch(b, row))[0];
-  const matchedWo = getMatchedWorkOrderForPart(chosenJob, row.normalizedPart) || chosenJob.workOrders[0] || chosenJob.displayId;
   return {
     matchType: "suggested",
-    matchedWo,
+    matchedWo: chosenWorkOrder.id,
     job: chosenJob,
-    possibleMatchCount: candidates.length,
+    possibleMatchCount,
   };
 }
 
-function scoreShippingJobMatch(job, row) {
-  const openPenalty = job.totalHoursRemaining > 0 && !job.isComplete ? 0 : 100000000000;
-  const customerPenalty = isSimilarCustomer(job.customer, row.customer) ? 0 : 50000000000;
-  const datePenalty =
-    row.shipDate && isKnownDate(job.shipByDate) ? Math.abs(stripTime(job.shipByDate).getTime() - stripTime(row.shipDate).getTime()) : 25000000000;
-  return openPenalty + customerPenalty + datePenalty;
+function getOldestEligibleWorkOrder(job, normalizedPart) {
+  const sourceRows = job.sourceRows || [];
+  const matchesPart = (part) => [part, ...String(part || "").split("/")].some(
+    (candidate) => normalizePartNumber(candidate) === normalizedPart
+  );
+  if (!job.combo) {
+    if (job.isComplete || !(job.totalHoursRemaining > 0)) return null;
+    const parts = [job.part, job.firstRow?.Part, ...sourceRows.map((row) => row.Part)];
+    if (!parts.some(matchesPart) || (sourceRows.length && sourceRows.every((row) => normalizeStatus(row.Status).isDone))) {
+      return null;
+    }
+    return getNumericWorkOrder(job.workOrders[0]);
+  }
+
+  const rowsByWorkOrder = new Map();
+  for (const row of sourceRows) {
+    const id = normalizeWorkOrder(row["WO #"]);
+    if (!rowsByWorkOrder.has(id)) rowsByWorkOrder.set(id, []);
+    rowsByWorkOrder.get(id).push(row);
+  }
+
+  let oldest = null;
+  for (const [id, rows] of rowsByWorkOrder) {
+    const workOrder = getNumericWorkOrder(id);
+    if (!workOrder || (oldest && workOrder.number >= oldest.number)) continue;
+    if (!rows.some((row) => matchesPart(row.Part)) || rows.every((row) => normalizeStatus(row.Status).isDone)) continue;
+
+    const component = normalizeGroup({ key: `wo:${id}`, combo: "", workOrders: new Set([id]), rows });
+    if (!component.isComplete && component.totalHoursRemaining > 0) oldest = workOrder;
+  }
+  return oldest;
 }
 
-function jobMatchesPart(job, normalizedPart) {
-  return getJobPartCandidates(job).some((part) => normalizePartNumber(part) === normalizedPart);
-}
-
-function getJobPartCandidates(job) {
-  return uniqueValues([
-    job.part,
-    job.firstRow?.Part,
-    ...(job.sourceRows || []).map((row) => row.Part),
-    ...String(job.part || "").split("/"),
-    ...String(job.firstRow?.Part || "").split("/"),
-  ]);
-}
-
-function getMatchedWorkOrderForPart(job, normalizedPart) {
-  const matchedSourceRow = (job.sourceRows || []).find((row) => normalizePartNumber(row.Part) === normalizedPart && normalizeWorkOrder(row["WO #"]));
-  return matchedSourceRow ? normalizeWorkOrder(matchedSourceRow["WO #"]) : "";
-}
-
-function isSimilarCustomer(jobCustomer, shippingCustomer) {
-  const left = normalizeCustomerName(jobCustomer);
-  const right = normalizeCustomerName(shippingCustomer);
-  return Boolean(left && right && (left.includes(right) || right.includes(left)));
-}
-
-function normalizeCustomerName(value) {
-  return String(value || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+function getNumericWorkOrder(value) {
+  const id = normalizeWorkOrder(value);
+  const match = /^(\d+)(?:WO)?$/.exec(id);
+  return match ? { id, number: BigInt(match[1]) } : null;
 }
 
 function findJobByWorkOrder(jobs, woNumber) {

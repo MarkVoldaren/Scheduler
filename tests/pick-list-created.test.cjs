@@ -26,6 +26,73 @@ function rows(model) {
   return Object.values(model.groupedRows).flatMap(group => group.rows);
 }
 
+function workOrder(id, overrides = {}) {
+  return {
+    "WO #": id,
+    Part: "PART-1",
+    Customer: "Customer",
+    "Ship By": "9/28/2026",
+    "Hours Remaining": "5",
+    Status: "Released",
+    ...overrides,
+  };
+}
+
+test('pick list ranks by numeric WO age and preserves schedule order for ties', () => {
+  const { ctx } = context();
+  const shipping = row(ctx, '');
+  const jobs = core.buildJobs([
+    workOrder('10WO'),
+    workOrder('2', { Customer: 'Other', 'Ship By': '10/10/2026' }),
+    workOrder('002WO', { Customer: 'Other', 'Ship By': '10/11/2026' }),
+    workOrder('UNKNOWN'),
+  ]);
+  const match = ctx.matchShippingRowToSchedule(shipping, jobs);
+  assert.equal(match.matchedWo, '2');
+  assert.equal(match.possibleMatchCount, 3);
+});
+
+test('pick list ranks a Combo by its oldest open WO for the requested part', () => {
+  const { ctx } = context();
+  const shipping = row(ctx, '');
+  const combo = { 'Combo #': 'C-1' };
+  const jobs = core.buildJobs([
+    workOrder('1WO', { ...combo, Part: 'OTHER' }),
+    workOrder('2WO', { ...combo, Status: 'Closed' }),
+    workOrder('3WO', { ...combo, Status: 'Complete' }),
+    workOrder('4WO', { ...combo, 'Hours Remaining': '0' }),
+    workOrder('12WO', combo),
+    workOrder('15WO', combo),
+    workOrder('10WO'),
+  ]);
+  const soloMatch = ctx.enrichShippingRow(shipping, jobs);
+  assert.equal(soloMatch.matchedWo, '10WO');
+  assert.equal(soloMatch.possibleMatchCount, 2);
+
+  const comboMatch = ctx.enrichShippingRow(shipping, jobs.filter(job => job.combo));
+  assert.equal(comboMatch.matchedWo, '12WO');
+  assert.equal(comboMatch.matchedDisplayId, 'C-1');
+  assert.equal(comboMatch.possibleMatchCount, 1);
+
+  assert.equal(ctx.matchShippingRowToSchedule({ ...shipping, normalizedAssocWo: '3WO' }, jobs).matchType, 'linked');
+  assert.equal(ctx.matchShippingRowToSchedule({ ...shipping, normalizedAssocWo: '2WO' }, jobs).matchType, 'linked-not-found');
+});
+
+test('pick list leaves a line unmatched when no matching WO is eligible', () => {
+  const { ctx } = context();
+  const shipping = row(ctx, '');
+  const jobs = core.buildJobs([
+    workOrder('1WO', { Status: 'Closed' }),
+    workOrder('2WO', { Status: 'Completed' }),
+    workOrder('3WO', { 'Hours Remaining': '0' }),
+    workOrder('4WO', { 'WO Quantity': '5', 'Completed Quantity': '5' }),
+    workOrder('5WO', { Part: 'OTHER' }),
+  ]);
+  const match = ctx.matchShippingRowToSchedule(shipping, jobs);
+  assert.equal(match.matchType, 'none');
+  assert.equal(match.possibleMatchCount, 0);
+});
+
 test('pick list uses the matched WO routing and skips concurrent and completed steps', () => {
   const { ctx } = context();
   const current = { sequence: 10, phase: 'current', workCenter: 'Digital Cut', operationName: 'Plotcut' };
