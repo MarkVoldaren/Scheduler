@@ -13,6 +13,12 @@
   retry.className = 'button button-secondary'; retry.textContent = 'Retry earned hours'; retry.hidden = true;
   toolbar.append(retry);
   retry.addEventListener('click', () => refresh());
+  const uploadTime = document.querySelector('#upload-earned-hours .upload-time');
+  function showRefreshError(message) {
+    status.textContent = message;
+    retry.hidden = false;
+    showUploadFeedback('earned-hours', message, () => refresh());
+  }
   let refreshGeneration = 0, uploadUnknown = false, uploadDraft = null;
   async function refresh(appState) {
     const token = ++refreshGeneration;
@@ -23,17 +29,18 @@
       const nextEarned = nextMetadata ? H.readEarned(await fetchText('/api/csv/earned-hours')) : [];
       if (token !== refreshGeneration || generation !== state.authGeneration || !state.authenticated) return false;
       metadata = nextMetadata;
+      renderCsvUploadMetadata(uploadTime, metadata);
       earned = nextEarned;
       const reconciled = uploadUnknown;
       uploadUnknown = false;
       retry.hidden = true;
       status.textContent = metadata ? `Earned hours uploaded ${formatCentralUploadTime(metadata.uploadedAt)}` : 'No earned-hours CSV uploaded';
       if (reconciled) status.textContent += ` · Saved data refreshed. Compare it with ${uploadDraft?.name || 'your upload'} before choosing a file again.`;
+      showUploadFeedback('earned-hours', reconciled ? 'Saved data refreshed. Check the upload time before uploading again.' : '');
       return true;
     } catch (error) {
       if (token !== refreshGeneration || generation !== state.authGeneration || error.cancelled) return false;
-      status.textContent = 'Earned hours could not be refreshed. ' + error.message;
-      retry.hidden = false;
+      showRefreshError('Earned hours could not be refreshed. ' + error.message);
       return false;
     }
   }
@@ -54,8 +61,7 @@
     } catch(error) {
       if (generation !== state.authGeneration || error.cancelled) return;
       uploadUnknown = Boolean(error.outcomeUnknown);
-      status.textContent = committed ? 'CSV saved, but earned hours could not be refreshed. ' + error.message : error.message;
-      retry.hidden = false;
+      showRefreshError(committed ? 'CSV saved, but earned hours could not be refreshed. ' + error.message : error.message);
     }
     finally { event.target.value = ''; }
   });

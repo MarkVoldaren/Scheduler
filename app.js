@@ -270,6 +270,7 @@ function createRefs() {
     pageKpi: document.querySelector("#page-kpi"),
     pagePickList: document.querySelector("#page-pick-list"),
     pageExpedite: document.querySelector("#page-expedite"),
+    pageUploads: document.querySelector("#page-uploads"),
     pageSequencers: document.querySelector("#page-sequencers"),
     shippingCsvInput: document.querySelector("#shipping-csv-input"),
     pickListRoot: document.querySelector("#pick-list-root"),
@@ -381,6 +382,10 @@ function bindEvents() {
   refs.viewDepartments.addEventListener("click", () => switchView("departments"));
   refs.viewPickList.addEventListener("click", () => switchView("pick-list"));
   refs.viewExpedite.addEventListener("click", () => switchView("expedite"));
+  document.querySelector("#view-uploads").addEventListener("click", () => switchView("uploads"));
+  document.querySelectorAll("[data-upload-input]").forEach(button => {
+    button.addEventListener("click", () => document.getElementById(button.dataset.uploadInput).click());
+  });
   document.querySelector("#view-projects").addEventListener("click", () => switchView("projects"));
   document.querySelector("#view-people").addEventListener("click", () => switchView("people"));
   refs.kpiDepartmentGroup.addEventListener("change", (event) => {
@@ -832,6 +837,11 @@ function setAuthenticated(isAuthenticated, message = "") {
     state.settingsSaving = false;
     state.settingsSaveQueued = false;
     state.uploadUnknown = {};
+    refs.pageUploads?.querySelectorAll(".upload-feedback").forEach(element => {
+      element.replaceChildren();
+      element.hidden = true;
+    });
+    refs.pageUploads?.querySelectorAll(".upload-time").forEach(element => renderCsvUploadMetadata(element, null));
     showAppStatus("");
     showSourceWarning("");
     if (typeof projectsUI !== "undefined") projectsUI.clear();
@@ -972,19 +982,43 @@ async function loadServerAppState() {
   }
 }
 
+function showUploadFeedback(kind, message = "", retry = null) {
+  const feedback = document.querySelector(`#upload-${kind} .upload-feedback`);
+  feedback.textContent = message;
+  feedback.hidden = !message;
+  if (retry) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "button button-secondary";
+    button.textContent = "Refresh";
+    button.addEventListener("click", retry);
+    feedback.append(button);
+  }
+}
+
 async function uploadAndHydrateCsv(kind, file) {
   const generation = state.authGeneration;
   let committed = false;
-  if (state.uploadUnknown?.[kind]) {
-    showAppStatus("The previous upload outcome is unknown. Refresh saved source data before uploading again.", async () => {
-      await loadServerAppState();
-      if (generation === state.authGeneration && state.appPhase === "ready") {
+  const report = (message, retry) => {
+    showUploadFeedback(kind, message, retry);
+    if (state.currentView !== "uploads") showAppStatus(message, retry, "error");
+  };
+  const refreshSaved = async () => {
+    await loadServerAppState();
+    if (generation === state.authGeneration && state.appPhase === "ready") {
+      if (state.uploadUnknown?.[kind]) {
         state.uploadUnknown[kind] = false;
-        showAppStatus("Saved source data refreshed. Compare the source and uploaded time before choosing a file again.");
-      }
-    }, "error");
+        const message = "Saved source data refreshed. Compare the source and uploaded time before choosing a file again.";
+        showUploadFeedback(kind, message);
+        if (state.currentView !== "uploads") showAppStatus(message);
+      } else showUploadFeedback(kind);
+    }
+  };
+  if (state.uploadUnknown?.[kind]) {
+    report("The previous upload outcome is unknown. Refresh saved source data before uploading again.", refreshSaved);
     return;
   }
+  showUploadFeedback(kind);
   try {
     const formData = new FormData();
     formData.append("csv", file);
@@ -1010,7 +1044,9 @@ async function uploadAndHydrateCsv(kind, file) {
       state.uploadUnknown[kind] = true;
     }
     console.error(error);
-    if (committed) showAppStatus("CSV saved, but the updated source could not be loaded. " + error.message, loadServerAppState, "error");
+    if (committed) report("CSV saved, but the updated source could not be loaded. " + error.message, refreshSaved);
+    else if (error.outcomeUnknown) report(error.message, refreshSaved);
+    else if (state.currentView === "uploads") showUploadFeedback(kind, error.message || "CSV upload failed.");
     else alert(error.message || "CSV upload failed.");
   }
 }
@@ -1169,6 +1205,10 @@ function hydrateShippingCsv(text, sourceName, render = true) {
 }
 
 function renderActiveSurface() {
+  if (state.currentView === "uploads") {
+    renderSharedChrome(refs, state);
+    return;
+  }
   if (state.currentView === "people") {
     renderSharedChrome(refs, state);
     peopleUI.refresh();
@@ -1414,7 +1454,7 @@ function setPartialsOnly(targetState, checked) {
 }
 
 function setCurrentView(targetState, view) {
-  targetState.currentView = ["capacity", "departments", "kpi", "pick-list", "expedite", "projects", "people"].includes(view) ? view : "sequencers";
+  targetState.currentView = ["capacity", "departments", "kpi", "pick-list", "expedite", "uploads", "projects", "people"].includes(view) ? view : "sequencers";
 }
 
 function ensureSelectedSchedulerCenter(targetState) {
@@ -3967,6 +4007,8 @@ function renderSharedChrome(targetRefs, targetState) {
   targetRefs.sourcePill.textContent = targetState.sourceName;
   renderCsvUploadMetadata(targetRefs.workCenterUploadedAt, targetState.activeCsvMeta.workCenter);
   renderCsvUploadMetadata(targetRefs.pickListUploadedAt, targetState.activeCsvMeta.pickList);
+  renderCsvUploadMetadata(document.querySelector("#upload-work-center .upload-time"), targetState.activeCsvMeta.workCenter);
+  renderCsvUploadMetadata(document.querySelector("#upload-pick-list .upload-time"), targetState.activeCsvMeta.pickList);
 
   const views = [
     { id: "projects", button: document.querySelector("#view-projects"), page: document.querySelector("#page-projects") },
@@ -3976,6 +4018,7 @@ function renderSharedChrome(targetRefs, targetState) {
     { id: "kpi", button: targetRefs.viewKpi, page: targetRefs.pageKpi },
     { id: "pick-list", button: targetRefs.viewPickList, page: targetRefs.pagePickList },
     { id: "expedite", button: targetRefs.viewExpedite, page: targetRefs.pageExpedite },
+    { id: "uploads", button: document.querySelector("#view-uploads"), page: targetRefs.pageUploads },
     { id: "sequencers", button: targetRefs.viewSequencers, page: targetRefs.pageSequencers },
   ];
 
